@@ -217,6 +217,14 @@ Taken with Thomas on 2026-11-09, for V0.06:
   is busy and delivers it after, when the button was already back on, so
   the guard is a state flag, not the button. Only a run whose jobs were
   removed again (frames came back wrong) allows another try.
+- SetRenderSettings MarkIn/MarkOut also set the timeline's in/out marks
+  (seen as a stray out point on Thomas's timeline, not yet watched
+  directly). Since V0.16 a reel or selection run reads the marks first and
+  puts them back at the end, after any render start; none before means
+  ClearMarkInOut. A lone in or out point cannot be set alone, so it is
+  cleared. In/Out range runs leave the marks alone. Unproven: that
+  clearing marks after queueing leaves the queued jobs and a running
+  render untouched.
 - Known side effect, accepted: after a run, the Deliver page keeps the
   last preset loaded, our in/out, `SelectAllFrames` off and our custom
   name. The API cannot read every setting back, so restoring them would

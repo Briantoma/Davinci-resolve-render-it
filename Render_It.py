@@ -58,6 +58,8 @@ V0.14: an in point with no out point renders to the end of the timeline.
        The status line wraps, so a long note cannot widen the window.
 V0.15: a window queues once. Enter pressed again, even buffered while
        the first run was busy, adds nothing.
+V0.16: queueing a reel or a selection leaves the timeline's in/out marks
+       as they were, none if there were none.
 
 Things this build deliberately does not do:
   It starts rendering only when the Start tick is on, and never when a
@@ -77,7 +79,7 @@ import tempfile
 
 # ---------------------------------------------------------------- settings
 
-VERSION = "0.15"
+VERSION = "0.16"
 
 PRESET_PREFIX = ""        # optional extra filter, e.g. "SL_". Empty = off.
 
@@ -1395,6 +1397,19 @@ def run_gui(resolve_app, project, timeline):
 
     # ---- queue
     def queue(_event=None, confirmed=False):
+        # SetRenderSettings writes MarkIn/MarkOut onto the timeline's own
+        # in/out marks, so a reel or selection run puts them back after.
+        # In/Out range runs leave them, they are the user's own marks.
+        marks = None
+        if current_scope() != "inout":
+            marks = call_any(timeline, ["GetMarkInOut"]) or {}
+        try:
+            queue_run(confirmed)
+        finally:
+            if marks is not None:
+                restore_marks(timeline, marks)
+
+    def queue_run(confirmed):
         # Qt buffers a second Enter while a run is busy and delivers it
         # once the run returns, so a window that has queued jobs stays done.
         if state.get("queued"):
@@ -1598,6 +1613,18 @@ def run_gui(resolve_app, project, timeline):
     win.Show()
     disp.RunLoop()
     win.Hide()
+
+
+def restore_marks(timeline, marks):
+    """
+    Put back the in/out marks read before a run. A lone in or out point
+    cannot be set on its own through the API, so it is cleared like none.
+    """
+    block = marks.get("video") or marks.get("Video") or {}
+    if "in" in block and "out" in block:
+        call_any(timeline, ["SetMarkInOut"], block["in"], block["out"], "all")
+    else:
+        call_any(timeline, ["ClearMarkInOut"], "all")
 
 
 def start_rendering(project, job_ids):

@@ -50,6 +50,9 @@ time, launching it again brings the open one forward.
 - In/Out range: the timeline in and out points. With an in point and no
   out point, it renders to the end of the timeline.
 
+Current reel and Selected clips leave the timeline's in and out points as
+they found them, even though Resolve sets them while queueing.
+
 Reels are detected from the clip name, with the same five naming schemes as
 Append It, from `A001` camera letter plus reel number through to a custom
 regular expression.

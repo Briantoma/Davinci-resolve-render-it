@@ -254,6 +254,14 @@ class Timeline(object):
     def GetMarkInOut(self):
         return self.marks
 
+    def SetMarkInOut(self, mark_in, mark_out, _kind="all"):
+        self.marks = {"video": {"in": mark_in, "out": mark_out}}
+        return True
+
+    def ClearMarkInOut(self, _kind="all"):
+        self.marks = {"video": {}, "audio": {}}
+        return True
+
 
 class App(object):
     """Presets whose name contains 'Dailies' are set to Source name."""
@@ -739,6 +747,48 @@ def test_gap_popup(m):
     check("no gap, no pop up", not seen["asked_plain"] and project.jobs)
 
 
+def test_marks_restored(m):
+    class Marking(Project):
+        """Like Resolve, render settings land on the timeline's marks."""
+
+        def SetRenderSettings(self, settings):
+            self.timeline.marks = {"video": {"in": settings["MarkIn"],
+                                             "out": settings["MarkOut"]}}
+            return Project.SetRenderSettings(self, settings)
+
+    def body(win):
+        win.items["TargetDir"].Text = "/tmp"
+        win.On.QueueButton.Clicked(None)
+        answer_gap(win)
+
+    for before, want, label in (
+            ({"video": {}, "audio": {}}, {}, "reel run leaves no marks"),
+            ({"video": {"in": 86410, "out": 86420}},
+             {"in": 86410, "out": 86420}, "reel run puts marks back")):
+        timeline = Timeline()
+        timeline.marks = before
+        project = Marking()
+        project.timeline = timeline
+        drive(m, body, project=project, timeline=timeline)
+        check(label, project.jobs and timeline.marks["video"] == want,
+              str(timeline.marks))
+
+    timeline = Timeline()
+    timeline.marks = {"video": {"in": 86500, "out": 86599}}
+    project = Marking()
+    project.timeline = timeline
+
+    def inout(win):
+        win.items["Scope"].CurrentIndex = 1
+        win.On.Scope.CurrentIndexChanged(None)
+        body(win)
+
+    drive(m, inout, project=project, timeline=timeline)
+    check("in/out run keeps the user's marks",
+          project.jobs and timeline.marks["video"]
+          == {"in": 86500, "out": 86599}, str(timeline.marks))
+
+
 def test_keys_and_single_instance(m):
     seen = {}
 
@@ -791,7 +841,7 @@ def main():
     for test in (test_reel_detection, test_jobs, test_presets,
                  test_queue, test_window, test_bad_frames_block_start,
                  test_long_preview, test_keys_and_single_instance,
-                 test_gap_popup):
+                 test_gap_popup, test_marks_restored):
         test(module)
 
     failed = 0
