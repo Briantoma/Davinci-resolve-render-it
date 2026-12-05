@@ -160,6 +160,10 @@ V0.05 functions and the 00_SrcePxy preset:
 - Reel detection shares its five naming presets with the clip insertion
   script so a reel means the same thing in both. Changing one means
   changing the other.
+- Auto detect (V0.17, 2026-12-05) is Render It only and the default. It
+  adds no scheme of its own: camera name + reel number (which also
+  covers camera letter), then reel number only, per clip name. First N
+  and custom regex are never guessed.
 - Gaps and overlaps are reported in plain text. Red is only for things
   that stopped the queue.
 - Window closes on success, stays open on failure with the error visible.

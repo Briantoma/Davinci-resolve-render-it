@@ -340,6 +340,14 @@ def test_reel_detection(m):
             ("A001C003", "A_0001C004", "B001C001", "slate.mov")]
     check("reel keys", keys == ["A001", "A0001", "B001", None], str(keys))
     check("first_n", m.reel_key("A_0001C004", "first_n", None, 6) == "A_0001")
+    auto = ("auto", m.DEFAULT_CUSTOM_REGEX, 4)
+    keys = [m.reel_key(n, *auto) for n in
+            ("A001C003", "A_0001C004", "CAM02_C001", "001_C004", "slate.mov")]
+    check("auto detect keys",
+          keys == ["A001", "A0001", "CAM02", "001", None], str(keys))
+    check("auto clip number",
+          m.clip_number("CAM02_C015.mov", auto) == (15, 3))
+    check("auto is the default", m.PRESET_KEYS[0] == "auto")
     try:
         m.reel_key("A001", "custom", "^(?P<cam>[A-Z", 4)
         check("bad regex reported", False)

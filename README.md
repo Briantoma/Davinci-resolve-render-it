@@ -55,7 +55,9 @@ they found them, even though Resolve sets them while queueing.
 
 Reels are detected from the clip name, with the same five naming schemes as
 Append It, from `A001` camera letter plus reel number through to a custom
-regular expression.
+regular expression. Auto detect, the default, tries camera name or letter
+plus reel number (`A001`, `CAM02`), then reel number only (`001`). Pick
+First N characters or Custom regex for anything else.
 
 ### Presets
 

@@ -60,6 +60,8 @@ V0.15: a window queues once. Enter pressed again, even buffered while
        the first run was busy, adds nothing.
 V0.16: queueing a reel or a selection leaves the timeline's in/out marks
        as they were, none if there were none.
+V0.17: Auto detect reel naming, the new default. Tries camera name or
+       letter + reel number, then reel number only.
 
 Things this build deliberately does not do:
   It starts rendering only when the Start tick is on, and never when a
@@ -79,7 +81,7 @@ import tempfile
 
 # ---------------------------------------------------------------- settings
 
-VERSION = "0.16"
+VERSION = "0.17"
 
 PRESET_PREFIX = ""        # optional extra filter, e.g. "SL_". Empty = off.
 
@@ -181,6 +183,7 @@ SCOPES = [
 # key, label, regex or None for a non regex mode. Same set as the append
 # script so a reel means the same thing in both tools.
 REEL_PRESETS = [
+    ("auto", "Auto detect", None),
     ("cam_letter", "Camera letter + reel number (A001)",
      r"^(?P<cam>[A-Za-z]{1,2})[ _-]?(?P<reel>\d{2,4})"),
     ("cam_word", "Camera name + reel number (CAM001)",
@@ -195,7 +198,7 @@ PRESET_REGEX = dict((k, r) for k, _, r in REEL_PRESETS)
 
 DEFAULT_SCOPE = "reel"
 DEFAULT_REEL_CHARS = 4
-DEFAULT_CUSTOM_REGEX = REEL_PRESETS[0][2]
+DEFAULT_CUSTOM_REGEX = PRESET_REGEX["cam_letter"]
 
 DEFAULT_PER_CLIP = False
 
@@ -391,6 +394,16 @@ def reel_match(name, preset, custom_regex, chars):
         except Exception:
             count = DEFAULT_REEL_CHARS
         return (name[:count].upper() or None), count
+
+    if preset == "auto":
+        # Camera name covers camera letter (A001 gives the same key either
+        # way), reel number only is the fallback. First N and custom are
+        # never guessed.
+        for guess in ("cam_word", "number"):
+            found = reel_match(name, guess, custom_regex, chars)
+            if found[0]:
+                return found
+        return None, 0
 
     pattern = custom_regex if preset == "custom" else PRESET_REGEX.get(preset)
     if not pattern:
