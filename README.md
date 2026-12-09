@@ -44,14 +44,19 @@ time, launching it again brings the open one forward.
 
 - Current reel: every clip of the reel under the playhead, found on any
   track, so a title or adjustment clip on V2 does not get in the way.
-- Selected clips: the clips highlighted in the timeline. On the Color page
-  Resolve always counts the current clip as selected, so it is left out
-  there. Move the playhead off a clip to include it.
+- Selected clips: the clips highlighted in the timeline. On Resolve 21.1,
+  the Color page always counts the current clip as selected, so it is left
+  out there: move the playhead off a clip to include it. From 21.2 Resolve
+  adds the current clip to whatever is highlighted, and cannot say whether
+  it is highlighted itself, so it is kept and named in the status line. To
+  render exactly the highlighted clips, put the playhead on one of them.
 - In/Out range: the timeline in and out points. With an in point and no
-  out point, it renders to the end of the timeline.
+  out point, it renders to the end of the timeline. A range with no clip
+  inside it is refused.
 
-Current reel and Selected clips leave the timeline's in and out points as
-they found them, even though Resolve sets them while queueing.
+Every run leaves the timeline's in and out points as it found them, even
+though Resolve changes them while queueing. A lone in point comes back as
+in to the end of the timeline, which renders the same range.
 
 Reels are detected from the clip name, with the same five naming schemes as
 Append It, from `A001` camera letter plus reel number through to a custom
@@ -62,7 +67,8 @@ First N characters or Custom regex for anything else.
 ### Presets
 
 The dropdown lists your own render presets. Factory presets are hidden by
-name, untick Show custom presets only to see them all. Up to six presets can
+name, untick Show custom presets only to see them all. With no custom
+presets the tick is greyed out and every preset is listed. Up to six presets can
 be queued in one go with the + button. With more than one, the preset name is
 added to each file name so two presets writing the same format do not
 overwrite each other.

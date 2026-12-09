@@ -266,8 +266,12 @@ class Timeline(object):
 class App(object):
     """Presets whose name contains 'Dailies' are set to Source name."""
 
-    def __init__(self):
+    def __init__(self, version=(21, 1, 2, 0, "")):
         self.page = "color"
+        self.version = list(version)
+
+    def GetVersion(self):
+        return list(self.version)
 
     def ExportRenderPreset(self, name, path):
         # 21.1.2 makes a folder at the path and writes the file inside it
@@ -782,7 +786,7 @@ def test_marks_restored(m):
               str(timeline.marks))
 
     timeline = Timeline()
-    timeline.marks = {"video": {"in": 86500, "out": 86599}}
+    timeline.marks = {"video": {"in": 86500, "out": 86699}}
     project = Marking()
     project.timeline = timeline
 
@@ -794,7 +798,155 @@ def test_marks_restored(m):
     drive(m, inout, project=project, timeline=timeline)
     check("in/out run keeps the user's marks",
           project.jobs and timeline.marks["video"]
-          == {"in": 86500, "out": 86599}, str(timeline.marks))
+          == {"in": 86500, "out": 86699}, str(timeline.marks))
+
+    class Mangling(Project):
+        """Resolve writes the job's range over the marks, here with no out."""
+
+        def SetRenderSettings(self, settings):
+            self.timeline.marks = {"video": {"in": settings["MarkIn"]
+                                             - 86400}}
+            return Project.SetRenderSettings(self, settings)
+
+    for before, want, label in (
+            ({"in": 86650, "out": 86700}, {"in": 86650, "out": 86700},
+             "in/out marks back after 21.2.1 rewrote them"),
+            ({"in": 86650}, {"in": 86650, "out": 87149},
+             "lone in point comes back as in to the end")):
+        timeline = Timeline()
+        timeline.marks = {"video": dict(before)}
+        project = Mangling()
+        project.timeline = timeline
+        drive(m, inout, project=project, timeline=timeline)
+        check(label, project.jobs and timeline.marks["video"] == want,
+              str(timeline.marks))
+
+    # A run refused before queueing leaves a lone out point alone
+    timeline = Timeline()
+    timeline.marks = {"video": {"out": 86700}}
+    project = Mangling()
+    project.timeline = timeline
+    drive(m, inout, project=project, timeline=timeline)
+    check("refused run leaves marks untouched",
+          not project.jobs and timeline.marks == {"video": {"out": 86700}},
+          str(timeline.marks))
+
+
+def test_marks_frame_base(m):
+    v212 = App((21, 2, 1, 7, ""))
+    check("21.2 marks count from the start", m.marks_relative(v212))
+    check("21.1 marks are absolute",
+          m.marks_relative(App()) is False)
+
+    # 21.2.1: hand set marks over a late clip, above the start frame
+    class Long(Timeline):
+        def GetEndFrame(self):
+            return 86400 + 200000
+
+    timeline = Long()
+    timeline.v1.append(Item("Terracotta_C001", 86400 + 134000,
+                            86400 + 135000, "9"))
+    timeline.marks = {"video": {"in": 134100, "out": 134500}}
+    jobs, _ = m.build_jobs(timeline, "inout", False, relative_marks=True)
+    check("21.2 marks above the start still shifted",
+          (jobs[0]["in"], jobs[0]["out"]) == (86400 + 134100,
+                                              86400 + 134500)
+          and jobs[0]["clips"] == ["Terracotta_C001"],
+          str((jobs[0]["in"], jobs[0]["out"], jobs[0]["clips"])))
+
+    timeline = Timeline()
+    timeline.marks = {"video": {"in": 86500, "out": 86599}}
+    try:
+        m.build_jobs(timeline, "inout", False)
+        check("range with no clip refused", False)
+    except RuntimeError as err:
+        check("range with no clip refused", "no clips inside" in str(err),
+              str(err))
+    timeline.marks = {"video": {"in": 90000, "out": 90100}}
+    try:
+        m.build_jobs(timeline, "inout", False, relative_marks=True)
+        check("in point past the end refused", False)
+    except RuntimeError as err:
+        check("in point past the end refused", "past the end" in str(err),
+              str(err))
+
+    # The window passes the version through, and a lone relative in point
+    # comes back as in to the end, counted from the start too.
+    class Mangling(Project):
+        """Individual clips: Resolve writes the range widened to clips."""
+
+        def SetRenderSettings(self, settings):
+            self.timeline.marks = {"video": {"in": 200}}
+            return Project.SetRenderSettings(self, settings)
+
+    def inout(win):
+        win.items["Scope"].CurrentIndex = 1
+        win.On.Scope.CurrentIndexChanged(None)
+        win.items["TargetDir"].Text = "/tmp"
+        win.On.QueueButton.Clicked(None)
+
+    timeline = Timeline()
+    timeline.marks = {"video": {"in": 250}}
+    project = Mangling()
+    project.timeline = timeline
+    drive(m, inout, project=project, timeline=timeline, app=v212)
+    check("21.2 window queues the relative range",
+          project.jobs and (project.jobs[0]["MarkIn"],
+                            project.jobs[0]["MarkOut"]) == (86650, 87149),
+          str(project.jobs))
+    check("21.2 lone in comes back relative",
+          timeline.marks["video"] == {"in": 250, "out": 749},
+          str(timeline.marks))
+
+
+def test_current_clip_by_version(m):
+    check("21.1 counts the current clip as always selected",
+          m.current_always_selected(App((21, 1, 2, 0, ""))))
+    check("21.2 does not",
+          not m.current_always_selected(App((21, 2, 1, 7, ""))))
+
+    def selected(win):
+        win.items["Scope"].CurrentIndex = 0
+        win.On.Scope.CurrentIndexChanged(None)
+
+    for version, want, label in (
+            ((21, 2, 1, 7, ""), 3, "21.2 keeps a highlighted current clip"),
+            ((21, 1, 2, 0, ""), 2, "21.1 still leaves it out")):
+        timeline = Timeline()
+        timeline.playhead = timeline.v1[2]
+        timeline.selection = [timeline.v1[2], timeline.v1[0],
+                              timeline.v1[1]]
+        win, _, _, _ = drive(m, selected, timeline=timeline,
+                             app=App(version))
+        summary = win.items["Summary"].PlainText
+        check(label, ("%d clips" % want) in summary, summary)
+        status = win.items["Status"].Text
+        named = "current clip A001C007_230412" in status
+        check(label + ", current clip named" if want == 3
+              else label + ", nothing to name",
+              named == (want == 3) and not win.items["Status"].StyleSheet,
+              status)
+
+    timeline = Timeline()
+    timeline.playhead = timeline.v1[0]
+    timeline.selection = [timeline.v1[1], timeline.v1[2]]
+    win, _, _, _ = drive(m, selected, timeline=timeline,
+                         app=App((21, 2, 1, 7, "")))
+    check("playhead on an unselected clip, no note",
+          "current clip" not in win.items["Status"].Text,
+          win.items["Status"].Text)
+
+
+def test_custom_only_greyed(m):
+    seen = {}
+
+    def body(win):
+        seen["enabled"] = win.items["CustomOnly"].Enabled
+
+    drive(m, body, project=Project(presets=list(FACTORY)))
+    check("custom only greyed with no custom presets", not seen["enabled"])
+    drive(m, body)
+    check("custom only usable with custom presets", seen["enabled"])
 
 
 def test_keys_and_single_instance(m):
@@ -849,7 +1001,9 @@ def main():
     for test in (test_reel_detection, test_jobs, test_presets,
                  test_queue, test_window, test_bad_frames_block_start,
                  test_long_preview, test_keys_and_single_instance,
-                 test_gap_popup, test_marks_restored):
+                 test_gap_popup, test_marks_restored,
+                 test_current_clip_by_version, test_custom_only_greyed,
+                 test_marks_frame_base):
         test(module)
 
     failed = 0

@@ -80,7 +80,13 @@ V0.05 functions and the 00_SrcePxy preset:
   `TOUCH_DELIVER_PAGE` False.
 - Item 3 settled: `GetMarkInOut` returns `{"video": {"in", "out"},
   "audio": {...}}` in absolute frames, and `SetMarkInOut` takes absolute
-  frames.
+  frames. Changed on 21.2.1 (2026-12-09, V0.20): both count from the
+  timeline start. Marks Thomas set by hand over a clip at 224779 read
+  134779 on a timeline starting at 90000, and SetMarkInOut(134779,
+  139384) drew the bar over that clip on the Color page. The old "below
+  the start means relative" guess read 134779 as absolute and rendered
+  A002C032 to A003C004 instead. `marks_relative` gates on `GetVersion`.
+  Render job MarkIn and MarkOut stay absolute on 21.2.1.
 - `StartRendering(job_ids, False)` works, `DeleteRenderJob` works.
 - `LoadRenderPreset` and `SetCurrentRenderMode` switch Resolve to
   Deliver, and it stays there after rendering. The window's page restore
@@ -94,7 +100,19 @@ V0.05 functions and the 00_SrcePxy preset:
   current clip from an unhighlighted one, so on Color the Selected clips
   scope always leaves the current clip out (Thomas, 2026-11-09). To
   include it, move the playhead off it. Other pages are untouched, their
-  behaviour is untested.
+  behaviour is untested. Changed on 21.2.1 (seen 2026-12-09): with
+  nothing highlighted on Color it returns nothing, so from 21.2 the
+  current clip is kept when highlighted (V0.18, Thomas asked).
+  `current_always_selected` gates this on `GetVersion`.
+  Corrected the same day from Thomas's screenshot and a live probe: 21.2.1
+  on Color returns the highlighted clips plus the current clip, in
+  timeline order, whether the current clip is highlighted or not (97 to
+  99 highlighted, playhead on 96 gave 96 to 99, on 100 gave 97 to 100, on
+  98 gave 97 to 99). Edit and Cut return nothing, and the item's
+  properties carry no selection flag, so there is no way to tell. Thomas
+  chose (V0.19): keep it and name it in the status line, plain text, with
+  the tip to put the playhead on a highlighted clip, which gives the
+  exact selection.
 - `LoadRenderPreset` does nothing when that preset is already the loaded
   one, so settings sent by an earlier run (a `CustomName`) survive it.
   `load_preset` loads another preset first to force a real reload.
@@ -157,6 +175,8 @@ V0.05 functions and the 00_SrcePxy preset:
   with more than one preset selected the preset name is appended to the
   filename. Single preset, no suffix. `SUFFIX_PRESET_NAME`.
 - The same preset in two rows is refused, not deduplicated.
+- Show custom presets only is greyed out when no custom preset exists
+  (V0.18), since it would filter to nothing.
 - Reel detection shares its five naming presets with the clip insertion
   script so a reel means the same thing in both. Changing one means
   changing the other.
@@ -226,9 +246,26 @@ Taken with Thomas on 2026-11-09, for V0.06:
   reads the marks first and puts them back at the end, after any render
   start; none before means ClearMarkInOut. A lone in or out point cannot
   be set alone, so it is cleared. In/Out range runs leave the marks
-  alone. Proven the same day: clearing or resetting the marks while the
+  alone. Reversed in V0.18: an In/Out run in Individual clips mode
+  leaves the marks on the range widened to whole clips (on 21.2.1 also
+  with no out when the range ran to the end), so the next run read that.
+  V0.18 blamed 21.2.1 for counting from the start; that is simply how
+  21.2.1 counts marks, see item 3. Every run now restores the marks, but only when they changed, so a run
+  refused before queueing never touches them. A lone in point comes back
+  as in to `GetEndFrame() - 1`, which renders the same range. On 21.2.1
+  `SetMarkInOut` returns False on Deliver and `GetMarkInOut` there reads
+  Deliver's range, so the restore runs after the page restore.
+  Proven on 2026-12-04: clearing or resetting the marks while the
   render runs leaves the queued job's range and the rendered file intact
   (50 frames sent, 50 frames rendered).
+- In/Out range refuses a range with no clip inside it (V0.20): 21.2.1
+  queued the whole timeline for one, in Individual clips mode. It also
+  refuses an in point past the timeline end, which means the marks came
+  in a frame count the script did not expect.
+- Open: with Start ticked, if Resolve stays on Deliver while rendering,
+  SetMarkInOut is refused there and the marks are not put back (seen
+  once on 21.2.1, a run left them on the widened range). The status says
+  so in red and the window stays open.
 - Known side effect, accepted: after a run, the Deliver page keeps the
   last preset loaded, our in/out, `SelectAllFrames` off and our custom
   name. The API cannot read every setting back, so restoring them would
@@ -236,7 +273,7 @@ Taken with Thomas on 2026-11-09, for V0.06:
 
 ## Testing
 
-`python3 test_render_it.py` runs 37 checks with no Resolve, no licence and
+`python3 test_render_it.py` runs 113 checks with no Resolve, no licence and
 no GUI. It fakes UIManager (widgets, group collection, event slots) and the
 Resolve objects, drives the real `run_gui`, and asserts on what would have
 been queued. It picks the newest `Render_It_V*.py` automatically, and

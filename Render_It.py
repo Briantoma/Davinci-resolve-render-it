@@ -62,6 +62,18 @@ V0.16: queueing a reel or a selection leaves the timeline's in/out marks
        as they were, none if there were none.
 V0.17: Auto detect reel naming, the new default. Tries camera name or
        letter + reel number, then reel number only.
+V0.18: In/Out range runs put the timeline's marks back too, since 21.2.1
+       rewrites them on queueing. A lone in point comes back as in to the
+       timeline end. From 21.2 on, Selected clips keeps the current clip
+       when it is highlighted. Show custom presets only is greyed out when
+       there are no custom presets.
+V0.19: on 21.2, Selected clips names the current clip in the status line
+       when it is in the selection, since Resolve adds it whether it is
+       highlighted or not.
+V0.20: on 21.2 the timeline's in/out marks count from the timeline
+       start, so In/Out range adds the start frame instead of reading
+       them as absolute, which rendered the wrong clips. An in/out range
+       past the timeline end, or with no clip inside it, is refused.
 
 Things this build deliberately does not do:
   It starts rendering only when the Start tick is on, and never when a
@@ -81,7 +93,7 @@ import tempfile
 
 # ---------------------------------------------------------------- settings
 
-VERSION = "0.17"
+VERSION = "0.20"
 
 PRESET_PREFIX = ""        # optional extra filter, e.g. "SL_". Empty = off.
 
@@ -585,13 +597,14 @@ def clip_extent(item):
     return start, end - 1
 
 
-def inout_extent(timeline):
+def inout_extent(timeline, relative=None):
     """
     Inclusive in and out of the timeline in/out range, absolute frames.
 
-    GetMarkInOut returns per media type marks. Whether those are absolute
-    or counted from the timeline start is not documented, so a value below
-    the start frame is treated as relative and shifted.
+    GetMarkInOut returns per media type marks. 21.1.2 gives absolute
+    frames, 21.2.1 counts from the timeline start (134779 for a mark at
+    224779 on a timeline starting at 90000), see marks_relative. With the
+    base unknown, a value below the start frame is taken as relative.
     """
     getter = getattr(timeline, "GetMarkInOut", None)
     if getter is None:
@@ -621,19 +634,44 @@ def inout_extent(timeline):
         raise RuntimeError("in/out range came back in a shape I cannot read")
 
     start = timeline_start(timeline)
-    if mark_in < start:
+    if relative is None:
+        relative = mark_in < start
+    if relative:
         mark_in += start
         if mark_out is not None:
             mark_out += start
+    try:
+        # GetEndFrame is exclusive, 17740 on a timeline whose last clip
+        # ends at 17740.
+        last = int(timeline.GetEndFrame()) - 1
+    except Exception:
+        last = None
     if mark_out is None:
-        # No out point: render to the end. GetEndFrame is exclusive,
-        # 17740 on a timeline whose last clip ends at 17740.
-        try:
-            mark_out = int(timeline.GetEndFrame()) - 1
-        except Exception:
+        if last is None:
             raise RuntimeError("no out point is set and the timeline end "
                                "cannot be read, set the out point")
+        mark_out = last
+    if last is not None and mark_in > last:
+        raise RuntimeError(
+            "the in point %d lies past the end of the timeline (%d), the "
+            "marks came back in a frame count I do not expect"
+            % (mark_in, last))
     return mark_in, mark_out
+
+
+def marks_relative(resolve_app):
+    """
+    Whether GetMarkInOut and SetMarkInOut count from the timeline start.
+    21.1.2 used absolute frames, 21.2.1 counts from the start, both proven
+    by setting marks by hand and through the API. Render job MarkIn and
+    MarkOut stay absolute on both. An unreadable version returns None,
+    which keeps the below-the-start guess.
+    """
+    version = as_list(call_any(resolve_app, ["GetVersion"]))
+    try:
+        return (int(version[0]), int(version[1])) >= (21, 2)
+    except Exception:
+        return None
 
 
 def frames_to_tc(frames, fps):
@@ -694,7 +732,8 @@ def clips_in_range(timeline, mark_in, mark_out):
     return hits
 
 
-def build_jobs(timeline, scope, per_clip, reel_cfg=None, skip_current=False):
+def build_jobs(timeline, scope, per_clip, reel_cfg=None, skip_current=False,
+               name_current=False, relative_marks=None):
     """
     Returns (jobs, note).
 
@@ -704,11 +743,15 @@ def build_jobs(timeline, scope, per_clip, reel_cfg=None, skip_current=False):
     note = ""
 
     if scope == "inout":
-        mark_in, mark_out = inout_extent(timeline)
+        mark_in, mark_out = inout_extent(timeline, relative_marks)
+        clips = clips_in_range(timeline, mark_in, mark_out)
+        if not clips:
+            # Resolve queues the whole timeline for a range with no clip in
+            # it (21.2.1, Individual clips), so this never reaches it.
+            raise RuntimeError("no clips inside the in/out range")
         return [{"name": sanitise(timeline.GetName()),
                  "in": mark_in, "out": mark_out,
-                 "clips": clips_in_range(timeline, mark_in, mark_out),
-                 "reel": None}], note
+                 "clips": clips, "reel": None}], note
 
     reel = None
     missing = []
@@ -739,6 +782,17 @@ def build_jobs(timeline, scope, per_clip, reel_cfg=None, skip_current=False):
             raise RuntimeError(
                 "no clips highlighted in the timeline" if skip_current
                 else "no clips selected in the timeline")
+        if name_current:
+            # 21.2.1 on Color adds the current clip to any highlight, in
+            # timeline order, with nothing to tell whether it is highlighted
+            # itself, so it is kept and named rather than guessed at.
+            current = call_any(timeline, ["GetCurrentVideoItem"])
+            if current is not None and item_key(current) in \
+                    [item_key(item) for item in items]:
+                note = ("includes the current clip %s, Resolve counts it as "
+                        "selected. To leave it out, put the playhead on a "
+                        "highlighted clip"
+                        % (call_any(current, ["GetName"]) or "clip"))
 
     extents = [clip_extent(item) for item in items]
     names = [call_any(item, ["GetName"]) or "clip" for item in items]
@@ -1312,9 +1366,12 @@ def run_gui(resolve_app, project, timeline):
 
         try:
             picked = chosen_presets()
+            on_color = call_any(resolve_app, ["GetCurrentPage"]) == "color"
+            always = current_always_selected(resolve_app)
             jobs, note = build_jobs(
                 timeline, scope, per_clip_on(), reel_cfg(),
-                call_any(resolve_app, ["GetCurrentPage"]) == "color")
+                on_color and always, on_color and not always,
+                marks_relative(resolve_app))
         except RuntimeError as err:
             itm["Summary"].PlainText = ""
             itm["Detail"].PlainText = ""
@@ -1411,16 +1468,26 @@ def run_gui(resolve_app, project, timeline):
     # ---- queue
     def queue(_event=None, confirmed=False):
         # SetRenderSettings writes MarkIn/MarkOut onto the timeline's own
-        # in/out marks, so a reel or selection run puts them back after.
-        # In/Out range runs leave them, they are the user's own marks.
-        marks = None
-        if current_scope() != "inout":
-            marks = call_any(timeline, ["GetMarkInOut"]) or {}
+        # in/out marks, so every run puts them back after. In/Out range
+        # runs too: in Individual clips mode Resolve writes the range
+        # widened to whole clips, and the next run would read that.
+        # SetMarkInOut is refused on Deliver, so this runs after the page
+        # restore inside queue_run.
+        marks = call_any(timeline, ["GetMarkInOut"]) or {}
+        done = False
         try:
-            queue_run(confirmed)
+            done = queue_run(confirmed)
         finally:
-            if marks is not None:
-                restore_marks(timeline, marks)
+            # Untouched marks are left as they are, so a run that stopped
+            # before queueing cannot turn a lone in or out into anything.
+            after = call_any(timeline, ["GetMarkInOut"]) or {}
+            if after != marks and not restore_marks(
+                    timeline, marks, marks_relative(resolve_app)):
+                done = False
+                set_status("%s, could not put the in/out marks back"
+                           % (itm["Status"].Text or "done"), error=True)
+        if done:
+            close()
 
     def queue_run(confirmed):
         # Qt buffers a second Enter while a run is busy and delivers it
@@ -1514,8 +1581,7 @@ def run_gui(resolve_app, project, timeline):
                 ", render did not start"
         failed = itm["StartRender"].Checked and not started
         set_status(message, error=failed)
-        if CLOSE_ON_SUCCESS and not failed:
-            close()
+        return CLOSE_ON_SUCCESS and not failed
 
     # ---- gap confirmation
     def ask_about_gap(missing):
@@ -1621,6 +1687,8 @@ def run_gui(resolve_app, project, timeline):
                 pass                        # not every build exposes both
 
     state["preset_note"] = fill_presets()
+    # Nothing to filter to, so the tick would do nothing.
+    itm["CustomOnly"].Enabled = bool(custom_presets)
     apply_layout()
     refresh()
     win.Show()
@@ -1628,16 +1696,41 @@ def run_gui(resolve_app, project, timeline):
     win.Hide()
 
 
-def restore_marks(timeline, marks):
+def restore_marks(timeline, marks, relative=False):
     """
-    Put back the in/out marks read before a run. A lone in or out point
-    cannot be set on its own through the API, so it is cleared like none.
+    Put back the in/out marks read before a run. Returns False when Resolve
+    refused. A lone in or out point cannot be set on its own through the
+    API, so a lone in comes back as in to the timeline end, which renders
+    the same range, and a lone out is cleared like none.
     """
     block = marks.get("video") or marks.get("Video") or {}
     if "in" in block and "out" in block:
-        call_any(timeline, ["SetMarkInOut"], block["in"], block["out"], "all")
-    else:
-        call_any(timeline, ["ClearMarkInOut"], "all")
+        return bool(call_any(timeline, ["SetMarkInOut"],
+                             block["in"], block["out"], "all"))
+    if "in" in block:
+        try:
+            end = int(timeline.GetEndFrame()) - 1
+            if relative:
+                end -= timeline_start(timeline)
+        except Exception:
+            return False
+        return bool(call_any(timeline, ["SetMarkInOut"],
+                             block["in"], end, "all"))
+    return bool(call_any(timeline, ["ClearMarkInOut"], "all"))
+
+
+def current_always_selected(resolve_app):
+    """
+    Resolve 21.1.2 on the Color page lists the current clip in
+    GetSelectedClips whether it is highlighted or not. 21.2.1 returns
+    nothing when nothing is highlighted, so there the current clip counts
+    only when it is. An unreadable version keeps the 21.1 behaviour.
+    """
+    version = as_list(call_any(resolve_app, ["GetVersion"]))
+    try:
+        return (int(version[0]), int(version[1])) < (21, 2)
+    except Exception:
+        return True
 
 
 def start_rendering(project, job_ids):
