@@ -266,6 +266,22 @@ Taken with Thomas on 2026-11-09, for V0.06:
   SetMarkInOut is refused there and the marks are not put back (seen
   once on 21.2.1, a run left them on the widened range). The status says
   so in red and the window stays open.
+- Timeline resolution tick (V0.21, 2026-12-09, Thomas's bug). A preset
+  loaded through the API renders at the width and height it was saved
+  with: on 21.2.1, PROXIES saved at 4096x2160 queued 4096x2160 on a
+  timeline changed to 3840x2160 from Color, and Deliver showed "4096 x
+  2160 DCI" after the load. Waiting, or opening Deliver before or after
+  the load, did not change it. Resolve does not store Timeline
+  Resolution in the preset: re-saving PROXIES with it chosen exported a
+  byte identical file (only `UseTimelineFrameRate` exists, for frame
+  rate), and the job list has no field for it. So the window decides:
+  with the tick on, every job gets FormatWidth/FormatHeight from
+  `timelineResolutionWidth/Height` (timeline, then project), and the
+  read back flags RESOLUTION MISMATCH, which stops the start like a frame
+  mismatch. Sending FormatWidth 3840 was proven to give a 3840 job. The
+  tick applies to every preset in the run, so a fixed size preset
+  queued with it on renders at the timeline size too. Saved as
+  `timeline_res`, off by default.
 - Known side effect, accepted: after a run, the Deliver page keeps the
   last preset loaded, our in/out, `SelectAllFrames` off and our custom
   name. The API cannot read every setting back, so restoring them would
@@ -273,7 +289,7 @@ Taken with Thomas on 2026-11-09, for V0.06:
 
 ## Testing
 
-`python3 test_render_it.py` runs 113 checks with no Resolve, no licence and
+`python3 test_render_it.py` runs 116 checks with no Resolve, no licence and
 no GUI. It fakes UIManager (widgets, group collection, event slots) and the
 Resolve objects, drives the real `run_gui`, and asserts on what would have
 been queued. It picks the newest `Render_It_V*.py` automatically, and

@@ -81,6 +81,12 @@ overwrite each other.
 - Individual clips: the render mode, set on every run. Resolve presets do not
   reliably carry it, so the window decides.
 - Preview the clip selection: lists every clip that will be rendered.
+- Timeline resolution: renders at the timeline's current resolution. A
+  preset loaded by a script renders at the size it was saved at, even when
+  it was saved with Timeline Resolution, so after changing the timeline
+  resolution on the Color page the old size would be used. With the tick
+  on, every preset in the run renders at the timeline size, and a job
+  Resolve stores at another size stops the run.
 
 ### File names
 

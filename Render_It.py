@@ -74,6 +74,9 @@ V0.20: on 21.2 the timeline's in/out marks count from the timeline
        start, so In/Out range adds the start frame instead of reading
        them as absolute, which rendered the wrong clips. An in/out range
        past the timeline end, or with no clip inside it, is refused.
+V0.21: Timeline resolution tick. Sends the timeline's current width and
+       height with every job and checks them in the read back, since a
+       preset loaded through the API renders at the size it was saved at.
 
 Things this build deliberately does not do:
   It starts rendering only when the Start tick is on, and never when a
@@ -93,7 +96,7 @@ import tempfile
 
 # ---------------------------------------------------------------- settings
 
-VERSION = "0.20"
+VERSION = "0.21"
 
 PRESET_PREFIX = ""        # optional extra filter, e.g. "SL_". Empty = off.
 
@@ -894,8 +897,26 @@ def load_preset(project, preset):
     return project.LoadRenderPreset(preset)
 
 
+def timeline_resolution(timeline, project):
+    """
+    (width, height) the timeline renders at now. The timeline setting is
+    read first, the project's as the fallback, since a timeline without
+    custom settings follows the project.
+    """
+    for owner in (timeline, project):
+        try:
+            width = int(owner.GetSetting("timelineResolutionWidth"))
+            height = int(owner.GetSetting("timelineResolutionHeight"))
+            if width > 0 and height > 0:
+                return width, height
+        except Exception:
+            continue
+    raise RuntimeError("cannot read the timeline resolution, untick "
+                       "Timeline resolution to render at the preset's size")
+
+
 def queue_jobs(project, timeline, presets, target_dir, jobs,
-               individual=False, resolve_app=None):
+               individual=False, resolve_app=None, timeline_res=False):
     """
     Queues every job against every preset. Returns (job ids, report lines).
 
@@ -906,6 +927,11 @@ def queue_jobs(project, timeline, presets, target_dir, jobs,
     queued = []
     start = timeline_start(timeline)
     multi = len(presets) > 1
+    # A preset loaded through the API renders at the width and height it
+    # was saved with, even when Deliver showed Timeline Resolution (21.2.1,
+    # PROXIES saved at 4096x2160 queued 4096x2160 on a 3840x2160 timeline).
+    # Resolve does not store that choice in the preset, so the tick decides.
+    size = timeline_resolution(timeline, project) if timeline_res else None
 
     for preset in presets:
         if not load_preset(project, preset):
@@ -943,6 +969,8 @@ def queue_jobs(project, timeline, presets, target_dir, jobs,
             # Individual clips mode too, so a Source name preset gets none.
             if not source_named:
                 settings["CustomName"] = out_name
+            if size:
+                settings["FormatWidth"], settings["FormatHeight"] = size
             if DRY_RUN:
                 lines.append("  dry run  %s  %d to %d"
                              % (out_name, send_in, send_out))
@@ -966,12 +994,13 @@ def queue_jobs(project, timeline, presets, target_dir, jobs,
                     start=start))
             label = out_name if not source_named else \
                 "%s, source names" % job["name"]
-            lines.append("  " + read_back(project, job_id, label, wanted))
+            lines.append("  " + read_back(project, job_id, label, wanted,
+                                          size))
 
     return queued, lines
 
 
-def read_back(project, job_id, name, wanted):
+def read_back(project, job_id, name, wanted, size=None):
     """
     What Resolve actually stored, not what we asked for. wanted is the
     (in, out) sent, then any range Resolve may legitimately store instead.
@@ -995,8 +1024,15 @@ def read_back(project, job_id, name, wanted):
         flag = "  widened to whole clips by Individual clips"
     else:
         flag = "  MISMATCH"
-    return "%s  %s to %s  ->  %s%s" % (
-        name, got_in, got_out, target, flag)
+    res = ""
+    if size:
+        got_size = (found.get("FormatWidth"), found.get("FormatHeight"))
+        res = "  %sx%s" % got_size
+        if tuple(got_size) != tuple(size):
+            # MISMATCH stops the start and removes this run's jobs
+            res += " not %dx%d  RESOLUTION MISMATCH" % size
+    return "%s  %s to %s%s  ->  %s%s" % (
+        name, got_in, got_out, res, target, flag)
 
 
 # -------------------------------------------------------------------- main
@@ -1166,6 +1202,11 @@ def run_gui(resolve_app, project, timeline):
                          "Checked": bool(saved.get("show_preview", False)),
                          "Weight": 0,
                          "MinimumSize": [250, FIELD_H]}),
+            ui.CheckBox({"ID": "TimelineRes",
+                         "Text": "Timeline resolution",
+                         "Checked": bool(saved.get("timeline_res", False)),
+                         "Weight": 0,
+                         "MinimumSize": [180, FIELD_H]}),
             ui.Label({"Text": "", "Weight": 1}),
         ]),
 
@@ -1463,6 +1504,7 @@ def run_gui(resolve_app, project, timeline):
             "individual_clips": bool(itm["Individual"].Checked),
             "custom_only": bool(itm["CustomOnly"].Checked),
             "show_preview": preview_on(),
+            "timeline_res": bool(itm["TimelineRes"].Checked),
         })
 
     # ---- queue
@@ -1526,7 +1568,8 @@ def run_gui(resolve_app, project, timeline):
         try:
             queued, lines = queue_jobs(project, timeline, picked, target,
                                        jobs, bool(itm["Individual"].Checked),
-                                       resolve_app)
+                                       resolve_app,
+                                       bool(itm["TimelineRes"].Checked))
         except RuntimeError as err:
             itm["QueueButton"].Enabled = True
             if page:
@@ -1553,9 +1596,12 @@ def run_gui(resolve_app, project, timeline):
                     if not call_any(project, ["DeleteRenderJob"], job_id)]
             if page:
                 call_any(resolve_app, ["OpenPage"], page)
-            message = ("frames came back wrong, nothing started, removed "
+            what = "frames"
+            if any("RESOLUTION MISMATCH" in line for line in bad):
+                what = "resolution"
+            message = ("%s came back wrong, nothing started, removed "
                        "the %d job%s this run added"
-                       % (len(queued) - len(kept),
+                       % (what, len(queued) - len(kept),
                           "" if len(queued) - len(kept) == 1 else "s"))
             if kept:
                 message += ", could not remove %s" % ", ".join(kept)

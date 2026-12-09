@@ -899,6 +899,49 @@ def test_marks_frame_base(m):
           str(timeline.marks))
 
 
+def test_timeline_resolution(m):
+    class Sized(Timeline):
+        def GetSetting(self, key):
+            return {"timelineResolutionWidth": "3840",
+                    "timelineResolutionHeight": "2160"}.get(key, "25.0")
+
+    def run(tick, project=None):
+        def body(win):
+            win.items["Scope"].CurrentIndex = 2
+            win.On.Scope.CurrentIndexChanged(None)
+            win.items["TimelineRes"].Checked = tick
+            win.items["TargetDir"].Text = "/tmp"
+            win.On.QueueButton.Clicked(None)
+            answer_gap(win)
+        win, project, _, _ = drive(m, body, project=project,
+                                   timeline=Sized())
+        return win, project
+
+    _, project = run(True)
+    check("timeline resolution sent",
+          project.jobs and all((j.get("FormatWidth"), j.get("FormatHeight"))
+                               == (3840, 2160) for j in project.jobs),
+          str(project.jobs))
+    _, project = run(False)
+    check("preset size kept without the tick",
+          project.jobs and all("FormatWidth" not in j for j in project.jobs),
+          str(project.jobs))
+
+    class Stale(Project):
+        """Resolve keeping the preset's saved size."""
+
+        def AddRenderJob(self):
+            job_id = Project.AddRenderJob(self)
+            self.jobs[-1]["FormatWidth"] = 4096
+            return job_id
+
+    win, project = run(True, Stale())
+    status = win.items["Status"].Text
+    check("wrong resolution blocks the start",
+          project.started is None and not project.jobs
+          and status.startswith("resolution came back wrong"), status)
+
+
 def test_current_clip_by_version(m):
     check("21.1 counts the current clip as always selected",
           m.current_always_selected(App((21, 1, 2, 0, ""))))
@@ -1003,7 +1046,7 @@ def main():
                  test_long_preview, test_keys_and_single_instance,
                  test_gap_popup, test_marks_restored,
                  test_current_clip_by_version, test_custom_only_greyed,
-                 test_marks_frame_base):
+                 test_marks_frame_base, test_timeline_resolution):
         test(module)
 
     failed = 0
